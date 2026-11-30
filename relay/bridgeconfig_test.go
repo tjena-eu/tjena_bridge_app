@@ -86,6 +86,34 @@ func TestRejectsWildcardsAndDomains(t *testing.T) {
 	}
 }
 
+func TestOnlyLocalExtraUsers(t *testing.T) {
+	b := Bundle{Slot: "wa07", AppserviceID: "tjena-wa07", Owner: "@nik:tjena.eu", ServerName: "tjena.eu",
+		HomeserverURL: "https://wap.tjena.eu", ASToken: "a", HSToken: "h", BotLocalpart: "wa07bot", UsernameTemplate: "wa07_{{.}}"}
+	s := Settings{DataDir: "/d", RelayPort: 1, ProvSecret: strings.Repeat("p", 32), PickleKey: strings.Repeat("k", 32),
+		ExtraUsers: []string{"@anna:tjena.eu", "@eve:matrix.org", "@mallory:tjena.eu.evil.org"}}
+	out, err := generateBridgeConfig(exampleConfig(t), b, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Bridge struct {
+			Permissions map[string]string `yaml:"permissions"`
+		} `yaml:"bridge"`
+	}
+	if err = yaml.Unmarshal(out, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"@nik:tjena.eu": "admin", "@anna:tjena.eu": "user"}
+	if len(cfg.Bridge.Permissions) != len(want) {
+		t.Fatalf("permissions %v, want %v", cfg.Bridge.Permissions, want)
+	}
+	for k, v := range want {
+		if cfg.Bridge.Permissions[k] != v {
+			t.Fatalf("permissions %v, want %v", cfg.Bridge.Permissions, want)
+		}
+	}
+}
+
 func TestBridgeConfigOptions(t *testing.T) {
 	b := Bundle{Slot: "wa07", AppserviceID: "tjena-wa07", Owner: "@nik:tjena.eu", ServerName: "tjena.eu",
 		HomeserverURL: "https://wap.tjena.eu", ASToken: "astok", HSToken: "hstok", BotLocalpart: "wa07bot",

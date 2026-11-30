@@ -87,21 +87,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     if (!ok) return;
     await _guard(() async {
-      // 1. Log WhatsApp out (best effort; bridge may be offline).
-      try {
-        final r = await Native.relay('GET', '/relay/provision/v3/whoami');
-        for (final l in ((r.json['logins'] as List?) ?? [])) {
-          await Native.relay('POST', '/relay/provision/v3/logout/${(l as Map)['id']}', body: {});
-        }
-      } catch (_) {}
-      // ... and their calls devices, if linked.
-      try {
-        final st = await Native.wacall('GET', '/status');
-        final accounts = (((st.json['whatsapp'] as Map?)?['accounts'] as List?) ?? []).cast<Map>();
-        for (final a in accounts) {
-          await Native.wacall('POST', '/unlink', body: {'phone': a['phone']}, timeout: const Duration(seconds: 20));
-        }
-      } catch (_) {}
+      // 1. Log WhatsApp out, yours and the family members' (best effort;
+      // the bridge may be offline), and their calls devices.
+      await Native.logOutUser(null);
       // 2. Revoke at the gateway, 3. sign out the Matrix session.
       final s = await Native.session();
       if (s != null) {

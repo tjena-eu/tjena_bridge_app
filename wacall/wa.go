@@ -49,6 +49,7 @@ type AccountStatus struct {
 	Phone     string `json:"phone"` // digits, = bridge login ID
 	Connected bool   `json:"connected"`
 	LastError string `json:"last_error,omitempty"`
+	User      string `json:"user,omitempty"` // tjena user the account belongs to
 }
 
 type WAStatus struct {

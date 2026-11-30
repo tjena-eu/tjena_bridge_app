@@ -56,7 +56,7 @@ at home on Wi-Fi and a charger, plus your tjena app.
 |---|---|
 | **Status** | Bridge process, connection to tjena, WhatsApp state of every account, encryption (→ View keys), last event, battery state, version, recent log |
 | **WhatsApp** | Link WhatsApp (pairing code or QR), **add more WhatsApp accounts**, log out |
-| **Access** | You are always the admin. You can let other tjena users use your bridge, but their WhatsApp messages would then be decrypted on your phone. Not recommended. Wildcards and whole servers are not allowed. |
+| **Access** | You are always the admin. Add family members (full Matrix IDs of your server; no wildcards, whole servers or users of other servers) and see their WhatsApp accounts and calls; see *Family members on one bridge* |
 | **Settings** | *Chats & history* (old messages, WhatsApp status updates), *Security*, notifications, bridge proxy (advanced), restart/stop, *Make this phone the active bridge*, export log (without secrets, numbers or message text), unpair |
 | **Backup** | Passphrase-encrypted backup of the bridge (WhatsApp session and encryption keys) and restore |
 
@@ -78,6 +78,39 @@ Saving restarts the bridge.
 
 WhatsApp tab → **Add another WhatsApp account**, then link it like the first
 one. Each account gets its own chats in tjena.
+
+## Family members on one bridge
+
+One bridge phone can carry the WhatsApp of your whole family. You stay the
+bridge admin; everyone else is a member. Members must have an account on the
+same Matrix server as your bridge (on tjena: a tjena account). Users of other
+servers can't be added, and the gateway ignores anything they send to a bridge.
+
+1. Bridge app → **Access** → add the member's tjena ID (e.g. `@anna:tjena.eu`).
+   The bridge restarts.
+2. Link their WhatsApp, either:
+   - you, in the bridge app: WhatsApp tab → **Link for: @anna** → pairing code,
+     which Anna enters in *her* WhatsApp; or
+   - Anna herself, in tjena: Settings → Messaging Bridges → WhatsApp →
+     **Shared with you** → *Use* on your bridge → **Link WhatsApp**. The bridge
+     sends the pairing code in her chat with it.
+3. Calls: in the bridge app, WhatsApp tab → **Set up** calls for her account,
+   with a second pairing code (a separate linked device, as for yours).
+
+What each of you sees:
+
+- A member only sees and calls with their own WhatsApp accounts. Their chats
+  and calls never show up for other members. Incoming calls ring only on the
+  account's tjena user.
+- You as the admin see every account on the bridge app, their pairing codes and
+  keys. Their WhatsApp messages are decrypted on your bridge phone. That's
+  fine within a family, not for strangers.
+- Shared: a contact that two of you have is one contact on the bridge, so its
+  name in tjena comes from one of you.
+- Removing a member (Access → delete) logs their WhatsApp accounts and calls
+  devices out of the bridge. With *delete chats on logout* (the default), their
+  bridged chats are removed from their tjena.
+- A backup or move of the bridge takes everyone along.
 
 ## Notifications
 

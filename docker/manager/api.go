@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -664,8 +665,20 @@ func (m *Manager) hExtraUsers(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "The owner is always admin.")
 			return
 		}
+		_, server, _ := strings.Cut(owner, ":")
+		if _, d, _ := strings.Cut(u, ":"); d != server {
+			fail(w, 400, fmt.Sprintf("%s is not on %s. Only users of your bridge's server can use it.", u, server))
+			return
+		}
 		seen[u] = true
 		users = append(users, u)
+	}
+	// Removed members: their WhatsApp accounts and calls devices leave the
+	// bridge (with the bridge's "delete chats on logout" setting).
+	for _, old := range strs(get(s, "settings")["extra_users"]) {
+		if !seen[old] {
+			m.logOutUser(old)
+		}
 	}
 	if err := m.rt.secrets.Update(func(s J) error { obj(s, "settings")["extra_users"] = users; return nil }); err != nil {
 		fail(w, 500, err.Error())
@@ -673,6 +686,22 @@ func (m *Manager) hExtraUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	m.restartIfOn()
 	ok(w)
+}
+
+// strs: a JSON list of strings ([]any or []string).
+func strs(v any) []string {
+	var out []string
+	switch l := v.(type) {
+	case []string:
+		out = append(out, l...)
+	case []any:
+		for _, x := range l {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
 }
 
 func (m *Manager) hGateway(w http.ResponseWriter, r *http.Request) {
@@ -759,36 +788,65 @@ func (m *Manager) hRepair(w http.ResponseWriter, r *http.Request) {
 	ok(w)
 }
 
-// hRemove: log WhatsApp out, remove the bridge from the server, sign out of
-// tjena and delete everything here.
-func (m *Manager) hRemove(w http.ResponseWriter, r *http.Request) {
-	if status, data := m.rt.localCall("relay_port", "GET", "/relay/provision/v3/whoami", nil, 15*time.Second); status == 200 {
-		var who struct {
-			Logins []struct {
-				ID string `json:"id"`
-			} `json:"logins"`
-		}
-		if json.Unmarshal(data, &who) == nil {
-			for _, l := range who.Logins {
-				m.rt.localCall("relay_port", "POST", "/relay/provision/v3/logout/"+l.ID, []byte("{}"), 30*time.Second)
-			}
-		}
-	}
+// logOutUser logs one tjena user's WhatsApp accounts out of the bridge and
+// unlinks their calls devices ("" = the owner, "*" = only every calls device
+// left). Best effort: a stopped bridge or calls daemon is skipped.
+func (m *Manager) logOutUser(user string) {
+	// Which calls devices are theirs, read before the logout: afterwards the
+	// bridge no longer knows the accounts and wacall counts them as the owner's.
+	var phones []string
 	if status, data := m.rt.localCall("wacall_port", "GET", "/status", nil, 5*time.Second); status == 200 {
 		var st struct {
 			WhatsApp struct {
 				Accounts []struct {
 					Phone string `json:"phone"`
+					User  string `json:"user"`
 				} `json:"accounts"`
 			} `json:"whatsapp"`
 		}
 		if json.Unmarshal(data, &st) == nil {
+			s, _ := m.rt.secrets.Load()
+			owner := str(get(s, "bundle"), "owner")
 			for _, a := range st.WhatsApp.Accounts {
-				body, _ := json.Marshal(J{"phone": a.Phone})
-				m.rt.localCall("wacall_port", "POST", "/unlink", body, 20*time.Second)
+				if user == "*" || a.User == user || (user == "" && (a.User == "" || a.User == owner)) {
+					phones = append(phones, a.Phone)
+				}
 			}
 		}
 	}
+	q := ""
+	if user != "" && user != "*" {
+		q = "?as_user=" + url.QueryEscape(user)
+	}
+	if user != "*" {
+		if status, data := m.rt.localCall("relay_port", "GET", "/relay/provision/v3/whoami"+q, nil, 15*time.Second); status == 200 {
+			var who struct {
+				Logins []struct {
+					ID string `json:"id"`
+				} `json:"logins"`
+			}
+			if json.Unmarshal(data, &who) == nil {
+				for _, l := range who.Logins {
+					m.rt.localCall("relay_port", "POST", "/relay/provision/v3/logout/"+url.PathEscape(l.ID)+q, []byte("{}"), 30*time.Second)
+				}
+			}
+		}
+	}
+	for _, p := range phones {
+		body, _ := json.Marshal(J{"phone": p})
+		m.rt.localCall("wacall_port", "POST", "/unlink", body, 20*time.Second)
+	}
+}
+
+// hRemove: log WhatsApp out (owner and members), remove the bridge from the
+// server, sign out of tjena and delete everything here.
+func (m *Manager) hRemove(w http.ResponseWriter, r *http.Request) {
+	s0, _ := m.rt.secrets.Load()
+	for _, u := range strs(get(s0, "settings")["extra_users"]) {
+		m.logOutUser(u)
+	}
+	m.logOutUser("")
+	m.logOutUser("*") // calls devices of accounts the bridge no longer knows
 	s, _ := m.rt.secrets.Load()
 	if sess := sessionFrom(get(s, "session")); sess != nil {
 		_ = Provisioner{gatewayOf(s), sess.AccessToken}.revoke()

@@ -88,8 +88,11 @@ Only one device may run the bridge at a time.
 | `TJENA_RUN` | `/tmp/tjena-run` | Generated configs, removed ~15 s after each start. Use a tmpfs. |
 | `TZ` | – | Time zone for logs. |
 
-Everything else (history import, WhatsApp status, extra users, gateway) is in
-the web UI.
+Everything else (history import, WhatsApp status, family members, gateway) is
+in the web UI. Family members (Settings → Family members) chat and call with
+their own WhatsApp from their tjena; link it for them on the WhatsApp tab
+(Link for) or they do it in tjena. See the user guide, *Family members on one
+bridge*.
 
 ## Security
 

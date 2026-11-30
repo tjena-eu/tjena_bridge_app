@@ -14,6 +14,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,9 +47,13 @@ type Config struct {
 	ASToken    string `json:"as_token"`    // bridge's as_token (from the gateway)
 	APISecret  string `json:"api_secret"`  // protects /relay/* for the app
 	ProvSecret string `json:"prov_secret"` // bridge provisioning.shared_secret
-	Owner      string `json:"owner"`       // owner MXID, used as user_id for provisioning
-	StatusFile string `json:"status_file"` // optional: JSON status written here on change
-	KeysFile   string `json:"keys_file"`   // optional: public keys the bridge uploaded (security screen)
+	Owner      string `json:"owner"`       // owner MXID (bridge admin), default user_id for provisioning
+	// Other tjena users the owner added (same as the bridge config's "user"
+	// permissions). The app may link WhatsApp for them (?as_user=), and they
+	// are reported to the gateway so their tjena apps can use calls.
+	Members    []string `json:"members,omitempty"`
+	StatusFile string   `json:"status_file"` // optional: JSON status written here on change
+	KeysFile   string   `json:"keys_file"`   // optional: public keys the bridge uploaded (security screen)
 }
 
 type frame struct {
@@ -354,8 +360,11 @@ func (r *Relay) handleProvision(w http.ResponseWriter, req *http.Request) {
 		writeErr(w, http.StatusBadRequest, "M_NOT_JSON", "body must be JSON")
 		return
 	}
-	q := req.URL.Query()
-	q.Set("user_id", r.cfg.Owner) // the owner is the only user the UI acts for
+	q, ok := r.provisionQuery(req.URL.Query())
+	if !ok {
+		writeErr(w, http.StatusForbidden, "M_FORBIDDEN", "not a user of this bridge")
+		return
+	}
 	hdr := http.Header{}
 	hdr.Set("Authorization", "Bearer "+r.cfg.ProvSecret)
 	hdr.Set("Content-Type", "application/json")
@@ -412,7 +421,98 @@ func (r *Relay) routes() http.Handler {
 		_ = json.NewEncoder(w).Encode(r.status())
 	}))
 	mux.HandleFunc("/relay/provision/", api(r.handleProvision))
+	mux.HandleFunc("GET /relay/members", api(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"owner": r.cfg.Owner, "members": r.members()})
+	}))
 	return mux
+}
+
+// provisionQuery sets the user the bridge's provisioning API acts for: the
+// owner, or a member with ?as_user= (the owner links WhatsApp for family
+// members). Never anyone else, whatever user_id the caller sent.
+func (r *Relay) provisionQuery(q url.Values) (url.Values, bool) {
+	user := q.Get("as_user")
+	q.Del("as_user")
+	if user == "" {
+		user = r.cfg.Owner
+	} else if !r.isUser(user) {
+		return nil, false
+	}
+	q.Set("user_id", user)
+	return q, true
+}
+
+// members: the configured members without the owner and duplicates.
+func (r *Relay) members() []string {
+	out := []string{}
+	seen := map[string]bool{r.cfg.Owner: true}
+	_, server, _ := strings.Cut(r.cfg.Owner, ":")
+	for _, m := range r.cfg.Members {
+		// Only users of the owner's homeserver (the bridge's) may use it.
+		if m != "" && !seen[m] && sameServer(m, server) {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// isUser: the owner or a member.
+func (r *Relay) isUser(mxid string) bool {
+	if mxid == r.cfg.Owner {
+		return true
+	}
+	return slices.Contains(r.members(), mxid)
+}
+
+// reportMembers tells the gateway who besides the owner uses this bridge
+// (PUT /provision/v1/members with the bridge token), retrying until it
+// worked. An older gateway without the endpoint is left alone.
+func (r *Relay) reportMembers(ctx context.Context, client *http.Client) {
+	if r.cfg.Upstream == "" {
+		return
+	}
+	body, _ := json.Marshal(map[string]any{"members": r.members()})
+	backoff := 2 * time.Second
+	for {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPut,
+			strings.TrimRight(r.cfg.Upstream, "/")+"/provision/v1/members", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+r.cfg.ASToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err == nil {
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+			resp.Body.Close()
+			switch {
+			case resp.StatusCode == http.StatusOK:
+				var res struct {
+					Skipped []string `json:"skipped"`
+				}
+				_ = json.Unmarshal(msg, &res)
+				r.log.Info("members reported to the gateway", "count", len(r.members()))
+				if len(res.Skipped) > 0 {
+					// Users of another server can't use calls or see the bridge in tjena.
+					r.log.Warn("gateway skipped members that aren't users of this server", "skipped", strings.Join(res.Skipped, ", "))
+				}
+				return
+			case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
+				r.log.Warn("gateway doesn't know members yet; members can't use calls")
+				return
+			case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized:
+				r.log.Error("gateway refused the members", "status", resp.StatusCode, "error", string(msg))
+				return
+			}
+			err = fmt.Errorf("HTTP %d", resp.StatusCode)
+		}
+		r.log.Info("reporting members failed, retrying", "err", err, "in", backoff)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, 5*time.Minute)
+	}
 }
 
 func main() {
@@ -513,6 +613,7 @@ func main() {
 			}
 		}
 	}()
+	go r.reportMembers(context.Background(), &http.Client{Timeout: 30 * time.Second})
 	srv := &http.Server{Addr: cfg.Listen, Handler: r.routes(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		log.Info("relay listening", "addr", cfg.Listen, "upstream", cfg.Upstream)

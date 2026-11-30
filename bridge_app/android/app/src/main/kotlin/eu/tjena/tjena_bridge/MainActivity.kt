@@ -109,6 +109,9 @@ class MainActivity : FlutterActivity() {
                 for (u in users) {
                     require(mxidRe.matches(u)) { "\"$u\" is not a full Matrix ID. Wildcards and whole domains are not allowed." }
                     require(u != owner) { "The owner is always admin" }
+                    require(u.substringAfter(':') == owner.substringAfter(':')) {
+                        "$u is not on ${owner.substringAfter(':')}. Only users of your bridge's server can use it."
+                    }
                 }
                 rt.secrets.update { it.getJSONObject("settings").put("extra_users", JSONArray(users.distinct())) }
                 if (prefs.getBoolean("enabled", false)) BridgeService.restart(this)

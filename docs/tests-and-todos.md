@@ -46,6 +46,24 @@ what the screen said last.
 - [ ] Main WhatsApp phone switched off: an incoming call still works. Only the
       home bridge phone has to be online.
 
+### Call setup speed and feedback (tjena + bridge app after 0.5.0+23)
+
+- [ ] Outgoing call: "Connecting to your bridge…" lasts about 1–2 s (was up
+      to ~15 s), then "Calling on WhatsApp…".
+- [ ] Outgoing: a ringback tone plays while the other phone rings (in the
+      earpiece, or the speaker if it's on), and stops when they answer.
+- [ ] When the call connects: a short tone + vibration, and the timer
+      starts. It doesn't stay at "Connecting…" while you already talk.
+- [ ] Speaker turned on before the other side answers stays on after they
+      answer (and after the audio starts).
+- [ ] Incoming call: after Accept, you hear the caller within ~2 s.
+- [ ] Call ends: a tone + vibration; no leftover ringback.
+- [ ] On speaker, let the screen time out and lock: the other side still
+      hears you. An "Ongoing calls" notification shows during the call and
+      leads back to it; it goes away when the call ends.
+- [ ] On speaker the screen doesn't switch off near your face (proximity is
+      only used on the earpiece).
+
 ### Other WhatsApp call checks
 
 - [ ] Mobile data on the tjena phone (not home Wi-Fi): calls still connect
@@ -193,6 +211,35 @@ Needs the new gateway deployed for the move checks.
 - [ ] `docker restart tjena-bridge`: the bridge comes back by itself; the web
       UI asks for the password again.
 
+### Family members on one bridge (bridge app 0.5.0, tjena, gateway with members)
+
+Needs the new gateway deployed. Two tjena accounts: you (owner) and a member.
+
+- [ ] Access tab: add the member; the bridge restarts and the card shows "No
+      WhatsApp account yet".
+- [ ] WhatsApp tab → Link for: member → pairing code → enter it in the
+      member's WhatsApp. The account appears under the member's name.
+- [ ] Member's tjena: Settings → Messaging Bridges → WhatsApp shows "Shared
+      with you" → Use → their WhatsApp is logged out of the server bridge, then
+      Link WhatsApp sends the pairing code in the chat with the bridge.
+- [ ] Member: chats arrive in their tjena only; your tjena doesn't show them
+      (and the member doesn't see yours).
+- [ ] Member: Enable double puppeting works.
+- [ ] Calls: set up calls for the member's account in the bridge app. The
+      member can call out from tjena; an incoming WhatsApp call rings only on
+      the member's phone, not on yours.
+- [ ] Member can't call from your account (tjena shows "That WhatsApp account
+      isn't yours on this bridge" if forced).
+- [ ] Access tab: remove the member → their WhatsApp and calls devices are
+      logged out; their open tjena call connection drops; their chats are
+      removed (delete chats on logout on).
+- [ ] Member: Stop using this bridge → back to the server bridge.
+- [ ] Docker web UI: the same (Settings → Family members, WhatsApp → Link for).
+- [ ] Adding a user of another server (e.g. `@x:matrix.org`) is refused in
+      the bridge app and the web UI.
+- [ ] A user of another server (federation) inviting your bridge bot gets no
+      answer, and the bot doesn't join.
+
 ### Security and server
 
 - [ ] Compare the fingerprints in both apps, then *verify bridge* in tjena; the
@@ -218,10 +265,15 @@ Needs the new gateway deployed for the move checks.
 | Gateway: slots, claim/reclaim/revoke, token swap, rate limit, audit log, state persistence | `go test -race ./...` (tjena_proxy repo) |
 | Bridge config generation, no wildcard/domain permissions | `cd relay && go test ./...` |
 | Bridge options (backfill, status updates) → bridge config; security-info (pickled account, owner trust, WhatsApp signature check); key-upload recorder | `cd relay && go test ./...` |
-| Full stack against a throwaway Synapse 1.153: unmodified bridge → relay → gateway, slot activation, MSC4190 + self-sign, encrypted round trip, **only `m.room.encrypted` in Synapse DB**, pairing-code login API, isolation, moving to a new phone (fresh DB), revoke | `itest/run.sh` (23 checks, incl. "Security screen keys match Synapse") |
+| Full stack against a throwaway Synapse 1.153: unmodified bridge → relay → gateway, slot activation, MSC4190 + self-sign, encrypted round trip, **only `m.room.encrypted` in Synapse DB**, pairing-code login API, isolation, family member (members reported, shared list, linking for a member), moving to a new phone (fresh DB), revoke | `itest/run.sh` (29 checks, incl. "Security screen keys match Synapse") |
 | Move key exchange: phone (Kotlin) and Docker (Go) give the same key, number and proofs for fixed keys | `cd bridge_app/android && ./gradlew :app:testDebugUnitTest` · `TestKexVectors` in docker/manager |
 | Docker manager: backup/move formats, move end to end through a fake gateway (with code, comparing numbers, numbers differ on either side, wrong code), web UI auth, CSRF guard, home-network check and first-password host check, log redaction | `cd docker/manager && go test -race ./...` (also runs in the image build) |
-| tjena: list-logins parser · bridge app: QR link parser | `flutter test test/personal_bridge_test.dart` (tjena_chat repo) · `cd bridge_app && flutter test` |
+| Only users of the homeserver: gateway refuses other servers' tokens, drops their events from transactions; relay and bridge config leave out other servers' members; Docker web UI refuses them | `local_test.go` (tjena_proxy), `TestOnlyLocalExtraUsers`, `TestMembersOnlyFromTheOwnersServer` (relay), `members_test.go` (docker/manager) |
+| Family members: gateway (members only from the bridge, local users only, shared list, member calls reach only that member, unaddressed messages only the owner, removal drops calls) | `go test -race ./...` (tjena_proxy, `members_test.go`) |
+| Family members: relay acts only for owner or members (`as_user`), reports members with retry | `cd relay && go test ./...` |
+| Family members: wacall reads account owners from the bridge DB, members only use and see their own accounts, can't answer/reject/hang up others' calls, replies name the app's user | `cd wacall && go test ./...` (`owners_test.go`) |
+| Family members end to end: relay reports members to the real gateway, member sees the shared bridge, linking for a member works, for a stranger is refused | `itest/run.sh` |
+| tjena: list-logins parser, shared bridge config · bridge app: QR link parser | `flutter test test/personal_bridge_test.dart` (tjena_chat repo) · `cd bridge_app && flutter test` |
 
 ## Todos and known gaps
 
@@ -271,6 +323,181 @@ Needs the new gateway deployed for the move checks.
 - tjena web and iOS: the own-bridge page uses only HTTP and OpenID, so it
   should work there, but it's untested. The offline notification is
   Android/iOS only.
+
+**Done, untested on devices: several tjena users on one bridge (family)**
+
+The owner stays bridge admin and can see everything (keys, pairing codes,
+all accounts); that's fine for a family. Every other member only chats and
+calls with their own WhatsApp accounts. One bridge bot for everyone.
+mautrix already keeps each user's logins and chats apart; the work is in
+relay, wacall, the gateway and tjena.
+
+| # | Area | Change | Where |
+|---|---|---|---|
+| 1 | Members list | Show each member's WhatsApp accounts and calls status | bridge app, Docker web UI |
+| 2 | Gateway knows members | Bridge reports its members (bridge token) | relay, gateway |
+| 3 | Member finds the bridge | `GET /provision/v1/shared`; tjena offers "Use the bridge of @admin" | gateway, tjena |
+| 4 | Admin links for a member | "Link WhatsApp for: member" (provisioning `user_id`) | relay, bridge app, Docker web UI |
+| 5 | Member links themselves | tjena: link WhatsApp through the bot | tjena |
+| 6 | Double puppeting for members | Same button for members | tjena |
+| 7 | Accept chat invites | From the shared bridge's bot too | tjena |
+| 8 | Chats separated per user | Done by mautrix; test only | test |
+| 9 | Contact names shared | Same number = one contact for all members; documented | docs |
+| 10 | Encryption trust | Unchanged (cross-signed devices of every member) | – |
+| 11 | Calls device owner | wacall reads which member owns each account (bridge database) | wacall |
+| 12 | Linking calls devices | Bridge app shows the member per calls device | bridge app |
+| 13 | Gateway call routing | Members' apps may connect; messages carry the sender; phone addresses a member | gateway |
+| 14 | wacall permission check | Only the account's member (or the admin) may call, answer, hang up | wacall |
+| 15 | tjena call path | Calls through the shared bridge | tjena |
+| 16 | Admin view | Member shown next to accounts | bridge app |
+| 17 | Removing a member | Logs out their WhatsApp and calls devices; gateway list updated | bridge app, Docker web UI, gateway |
+| 18 | Backup and moving | Takes all members along; documented | docs |
+| 19 | Isolation tests | Members can't reach each other's accounts or calls | gateway, relay, wacall tests |
+
+**Planned: server version of the bridge (`tjena-bridge-server` image)**
+
+The shared server bridge is plain mautrix-whatsapp, so server users miss what
+personal bridges have (calls, pacing, tjena's config defaults). Plan: a second
+Docker image from this repo and CI, sharing the pinned mautrix version, config
+generator, relay pacing and supervisor. Separate from the personal Docker
+manager, which is built around one owner. Not started. Both phases replace
+parts of the production server, so each needs a go-ahead before switching.
+
+- [ ] Phase 1, no calls (quick):
+  - [ ] Check the current server bridge's version, database and config first.
+  - [ ] Config generator server mode: normal appservice over HTTP, the
+        existing `@whatsappbot` registration, Postgres, `tjena.eu: user`.
+  - [ ] relay in proxy-only mode (pacing in front of Synapse, no websocket).
+  - [ ] Move supervisor, logs and log redaction from `docker/manager` into a
+        shared package; small admin page instead of the personal web UI.
+  - [ ] Second image target and CI; back up the database, then switch over
+        (same registration and database, users keep their chats).
+- [ ] Phase 2, calls (most of the work, security-critical):
+  - [ ] Multi-user `wacall`: every calls device belongs to one Matrix user,
+        linking is per user, calls only reach that user's apps.
+  - [ ] Gateway: route server-bridge calls by Matrix user instead of slot.
+  - [ ] tjena: "Link WhatsApp for calls" for server-bridge users, and the
+        call path through the server bridge.
+- Later, maybe: per-user history, chat-name and security info (needs an API,
+  since they read the bridge database directly today).
+
+**Planned, when Synapse drops TURN: WhatsApp calls through LiveKit**
+
+Today tjena fetches TURN credentials from Synapse (`turn_uris`) for every
+WhatsApp call and hands them to wacall with the offer
+(`wa_call_service.dart` `_iceServers`, `wacall/calls.go`). The bridge has no
+TURN setting of its own. Without `turn_uris`, tjena falls back to Google STUN
+only, and calls fail when both phones are behind strict NAT (typically tjena
+on mobile data, bridge phone behind a home router): stuck on "Connecting…",
+no audio. **Keep `turn_uris` until this is done.**
+
+Plan: app and bridge phone both join a private LiveKit room per call (the
+same LiveKit as MatrixRTC calls), so no coturn and no Google STUN are needed.
+
+- [ ] Gateway: mint LiveKit tokens for a per-call room (e.g.
+  `wacall-<slot>-<callid>`) for the app (Matrix login) and the phone (bridge
+  token). Needs LiveKit key/secret in the gateway config. No new service.
+- [ ] wacall: join the room with LiveKit's Go SDK (pion based) instead of its
+  own PeerConnection; WhatsApp side unchanged.
+- [ ] tjena: join with `livekit_client` (already in the app for MatrixRTC).
+- [ ] Media privacy (decide first): E2EE between app and wacall (LiveKit's
+  frame encryption reimplemented in Go, since the Go SDK has none; audio
+  first, video later or stays direct), or unencrypted through LiveKit Cloud,
+  or self-hosted LiveKit.
+- [ ] Fallback: old apps/bridges keep the direct WebRTC path; signal support
+  in the call messages so both sides pick LiveKit only when both can.
+- [ ] Quota: a WhatsApp call uses 2 LiveKit participant-minutes per minute
+  (free plan: 5,000 a month).
+- [ ] Update `tjena_proxy/docs/server.md` (it says TURN is required).
+
+**Planned: Signal and Telegram on the personal bridge (and the gateway)**
+
+Same model as WhatsApp: an unmodified mautrix bridge on the bridge phone (or
+Docker), one bot per bridge, the owner as admin, family members with their
+own accounts, calls through a separate calls device. Not started. Facts
+marked *check* are from memory and need confirming in the spike.
+
+What carries over as is: the relay (provisioning, pacing, double puppeting,
+history, security screen), the gateway's slot model, members, call hub and
+move, and `Owners` (all mautrix Go bridges use the same `user_login` table;
+the login ID is the WhatsApp number, the Signal ACI or the Telegram user ID).
+
+| | Signal | Telegram |
+|---|---|---|
+| Bridge | mautrix-signal (Go, bridgev2) | mautrix-telegram, Go rewrite (bridgev2; *check* it's released and stable) |
+| Hard part of the Android build | libsignal (Rust, cgo `libsignal_ffi`) for arm64 Android | Pure Go (*check*); needs a Telegram `api_id`/`api_hash` |
+| Linking | QR code only (Signal app → Linked devices). Can't scan a QR on the phone that shows it, so show it in the bridge app, the web UI or tjena on another device | Phone number + login code (+ 2FA password), or QR. Works inside tjena |
+| Linked-device limits | 5 linked devices (*check*); a linked device is removed after ~30 days offline | Many sessions; the user may end them under Active sessions |
+| 1:1 calls | RingRTC (Signal's WebRTC fork), call signalling as encrypted Signal messages, Opus | MTProto `phone.*` with DH key exchange, media via tgcalls (WebRTC-based) or Telegram's reflectors |
+| Calls library for the daemon | Unclear: RingRTC as a native library, or the protocol in Go (spike) | Unclear: ntgcalls (C++, C API) or a Go MTProto client (gotd) plus pion (spike) |
+| Group calls | Signal's SFU with frame encryption: later or never | Voice chats: later or never |
+
+- [ ] Phase 0, spikes (decide before building anything):
+  - [ ] Build mautrix-signal with libsignal_ffi for android/arm64 (NDK),
+        run it as a `lib*.so` like `libmautrixwhatsapp.so`; check APK size.
+  - [ ] Check the state of the Go mautrix-telegram and build it for arm64.
+  - [ ] Telegram `api_id`/`api_hash`: one per server (the gateway hands it
+        out in the bundle) or each owner brings their own. Check Telegram's
+        terms for sharing one app ID across users.
+  - [ ] Calls: can a second linked device (Signal) or a second session
+        (Telegram) take part in 1:1 calls from a server-side program, and
+        which library does it. A go/no-go per network.
+- [ ] Phase 1, gateway (several networks):
+  - [ ] `network` per slot; prefixes per network in the config (e.g. `wa`,
+        `sg`, `tg`); `telegram` added to `reserved_prefixes` (the server
+        Signal bridge keeps `signal`). A slot pool per network; adding one
+        needs one Synapse restart.
+  - [ ] Claim with a network (`POST /provision/v1/bridge?network=signal`).
+        One bridge per network per user. Everything that takes `owned[0]`
+        today (status, calls slot choice, shared list) picks by network.
+  - [ ] Bundle: the network, the bot name (`sg07bot`), plus Telegram's
+        `api_id`/`api_hash` if the server provides them.
+  - [ ] Members, move, revoke and public status per slot already; check the
+        status page and the admin CLI show the network.
+  - [ ] Tests: two networks for one user, members on each, calls routed to
+        the right slot.
+- [ ] Phase 2, bridge app and Docker (several bridges in one app):
+  - [ ] Runtime per network: own bundle, database, relay port and
+        supervisor entry; turn each on or off separately. Check RAM and
+        battery with two or three bridges.
+  - [ ] Config generator: example config and defaults per network
+        (relay `bridgeconfig.go` is WhatsApp-specific today).
+  - [ ] UI: one tab or card per network; linking flows: pairing code
+        (WhatsApp), QR (Signal), phone + code + password (Telegram).
+  - [ ] Backup and moving: all bridges in one backup; the move code takes
+        everything along.
+  - [ ] Build: `android-binary/build.sh` and the Dockerfile build each
+        pinned bridge; licences of the new parts in About & licences.
+- [ ] Phase 3, chats:
+  - [ ] Signal chats end to end (itest with a throwaway Synapse; the Signal
+        side by hand, with a test number).
+  - [ ] Telegram chats end to end (same; Telegram test servers if usable).
+  - [ ] Security screen: bridge keys per bridge. Signal safety numbers of
+        contacts: show them only if the bridge exposes them reliably.
+- [ ] Phase 4, tjena:
+  - [ ] Own bridge page per network (bridge definitions already know
+        Signal; add Telegram). "Shared with you" per network.
+  - [ ] Linking from tjena: Telegram in-app; Signal shows the QR (another
+        device has to show it, see above) or hands over to the bridge app.
+  - [ ] Bridge labels and offline notices name the network.
+- [ ] Phase 5, calls (only for networks that passed the spike):
+  - [ ] Shared call protocol: generalise `wacall`'s messages (`Msg`) so
+        tjena's call screen, the gateway and the daemons speak one
+        format; `network` comes from the slot.
+  - [ ] `sgcall` / `tgcall` daemons on the pattern of wacall: own calls
+        device or session per account, `Owners` for who may use it,
+        incoming calls ring only at the account's user.
+  - [ ] tjena: one call connection per bridge (`?slot=`), calls from a
+        chat use that chat's bridge; system call screen as for WhatsApp.
+  - [ ] Bridge app: "Set up calls" per account and network; calls status
+        in the Access screen.
+- [ ] Phase 6, family members per network (mostly carries over):
+  - [ ] Members are per bridge: the owner picks per network who may use it.
+  - [ ] Linking for a member (`as_user`) with each network's login flow.
+  - [ ] Isolation tests per network: members only reach their own accounts,
+        chats and calls (same tests as for WhatsApp).
+  - [ ] Only users of the bridge's server (gateway filter, relay, UI)
+        already applies per slot; add the tests per network.
 
 **WhatsApp calls**
 - 1:1 voice and video calls (video since tjena 2.10.0). Group calls

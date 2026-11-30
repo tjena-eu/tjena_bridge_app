@@ -177,7 +177,13 @@ func (b *Bundle) validate() error {
 	return nil
 }
 
-func (s *Settings) validate(owner string) error {
+// sameServer: the user is on the given homeserver.
+func sameServer(mxid, server string) bool {
+	_, d, ok := strings.Cut(mxid, ":")
+	return ok && d == server
+}
+
+func (s *Settings) validate(owner, server string) error {
 	if s.DataDir == "" || s.RelayPort <= 0 || len(s.ProvSecret) < 32 || len(s.PickleKey) < 32 {
 		return errors.New("settings: data_dir, relay_port, prov_secret (>=32), pickle_key (>=32) required")
 	}
@@ -190,6 +196,16 @@ func (s *Settings) validate(owner string) error {
 			return errors.New("settings: owner is already admin")
 		}
 	}
+	// Only users of the bridge's homeserver may use it (the gateway drops
+	// everything from other servers anyway). Older settings may still list
+	// some: leave them out instead of not starting.
+	local := s.ExtraUsers[:0:0]
+	for _, u := range s.ExtraUsers {
+		if sameServer(u, server) {
+			local = append(local, u)
+		}
+	}
+	s.ExtraUsers = local
 	if s.LogLevel == "" {
 		s.LogLevel = "info"
 	}
@@ -255,7 +271,7 @@ func generateBridgeConfig(example []byte, b Bundle, s Settings) ([]byte, error) 
 	if err := b.validate(); err != nil {
 		return nil, err
 	}
-	if err := s.validate(b.Owner); err != nil {
+	if err := s.validate(b.Owner, b.ServerName); err != nil {
 		return nil, err
 	}
 	var doc yaml.Node

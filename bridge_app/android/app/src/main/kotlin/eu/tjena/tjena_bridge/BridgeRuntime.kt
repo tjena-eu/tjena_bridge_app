@@ -122,6 +122,9 @@ class BridgeRuntime(val context: Context) {
                 .put("api_secret", settings.getString("api_secret"))
                 .put("prov_secret", settings.getString("prov_secret"))
                 .put("owner", bundle.getString("owner"))
+                // Family members: the relay may link WhatsApp for them and
+                // reports them to the gateway (calls from their tjena apps).
+                .put("members", settings.optJSONArray("extra_users") ?: JSONArray())
                 .put("status_file", relayStatusFile.path)
                 .put("keys_file", observedKeysFile.path)
                 .toString()
@@ -314,6 +317,9 @@ class BridgeRuntime(val context: Context) {
             .put("api_secret", settings.getString("api_secret"))
             .put("gateway", s.optString("gateway_url", DEFAULT_GATEWAY))
             .put("token", bundle.getString("as_token"))
+            // Which tjena user each WhatsApp account belongs to (read-only).
+            .put("owner", bundle.getString("owner"))
+            .put("bridge_db", bridgeDb.path)
             .put("log_level", "info")
             .toString()
     }

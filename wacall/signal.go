@@ -4,11 +4,12 @@ package main
 //
 //	tjena app ──wss /_tjena/call/v1/app──► gateway ◄──wss /_tjena/call/v1/phone── this daemon
 //
-// The gateway authenticates the app with the user's Matrix token (only the
-// bridge owner gets through) and this daemon with the bridge's token, then
-// passes JSON messages between them. It sets "from" on messages from an app;
-// "to" on our messages addresses one app, otherwise all of the owner's apps
-// get it.
+// The gateway authenticates the app with the user's Matrix token (the bridge
+// owner or a member) and this daemon with the bridge's token, then passes
+// JSON messages between them. It sets "from" and "user" on messages from an
+// app; "to" on our messages addresses one app, "to_user" all apps of one
+// user, and without either only the owner's apps get it. Who may use which
+// account is decided here (owners.go).
 
 import (
 	"context"
@@ -24,8 +25,11 @@ import (
 
 type Msg struct {
 	Type string `json:"type"`
-	From string `json:"from,omitempty"` // set by the gateway
-	To   string `json:"to,omitempty"`
+	From string `json:"from,omitempty"` // app connection, set by the gateway
+	User string `json:"user,omitempty"` // the app's tjena user, set by the gateway
+	To   string `json:"to,omitempty"`   // one app
+	// All apps of one tjena user (with To: that app only if it is theirs).
+	ToUser string `json:"to_user,omitempty"`
 
 	ID         string      `json:"id,omitempty"` // call id chosen by the app
 	Target     string      `json:"target,omitempty"`
@@ -45,12 +49,12 @@ type Msg struct {
 	// call can carry video), and "video_state" with PeerVideo/Orientation
 	// (quarter turns clockwise) or Upgrade (the peer asks to switch to video:
 	// "request", or the answer to ours: "accepted"/"rejected"/"cancelled").
-	Video       bool   `json:"video,omitempty"`
-	On          *bool  `json:"on,omitempty"`
-	PeerVideo   *bool  `json:"peer_video,omitempty"`
-	Orientation *int   `json:"orientation,omitempty"`
-	Upgrade     string `json:"upgrade,omitempty"`
-	Status     *WAStatus   `json:"status,omitempty"`
+	Video       bool      `json:"video,omitempty"`
+	On          *bool     `json:"on,omitempty"`
+	PeerVideo   *bool     `json:"peer_video,omitempty"`
+	Orientation *int      `json:"orientation,omitempty"`
+	Upgrade     string    `json:"upgrade,omitempty"`
+	Status      *WAStatus `json:"status,omitempty"`
 }
 
 type Signal struct {

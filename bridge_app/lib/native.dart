@@ -32,6 +32,43 @@ class Native {
   static Future<void> stop() => _ch.invokeMethod('stop');
   static Future<void> restart() => _ch.invokeMethod('restart');
 
+  /// [path] for the bridge's provisioning API acting for [user] (a family
+  /// member; empty = the owner).
+  static String asUser(String path, String? user) => user == null || user.isEmpty
+      ? path
+      : '$path${path.contains('?') ? '&' : '?'}as_user=${Uri.encodeQueryComponent(user)}';
+
+  /// Logs one user's WhatsApp accounts out of the bridge and unlinks their
+  /// calls devices ('' = you; null = everyone). Best effort.
+  static Future<void> logOutUser(String? user) async {
+    // Calls devices first: after the logout the bridge no longer knows the
+    // accounts, and they would count as the owner's.
+    final phones = <String>[];
+    try {
+      final st = await wacall('GET', '/status', timeout: const Duration(seconds: 5));
+      final owner = (await state()).owner;
+      for (final a in (((st.json['whatsapp'] as Map?)?['accounts'] as List?) ?? []).cast<Map>()) {
+        final u = a['user'] as String? ?? '';
+        if (user == null || u == user || (user.isEmpty && (u.isEmpty || u == owner))) {
+          phones.add(a['phone'] as String);
+        }
+      }
+    } catch (_) {}
+    for (final u in user == null ? (await state()).users : [user]) {
+      try {
+        final r = await relay('GET', asUser('/relay/provision/v3/whoami', u));
+        for (final l in ((r.json['logins'] as List?) ?? []).cast<Map>()) {
+          await relay('POST', asUser('/relay/provision/v3/logout/${Uri.encodeComponent('${l['id']}')}', u), body: {});
+        }
+      } catch (_) {}
+    }
+    for (final p in phones) {
+      try {
+        await wacall('POST', '/unlink', body: {'phone': p}, timeout: const Duration(seconds: 20));
+      } catch (_) {}
+    }
+  }
+
   /// Calls the bridge's provisioning API through the local relay.
   static Future<RelayResponse> relay(
     String method,
@@ -263,6 +300,11 @@ class BridgeState {
   String? get homeserver => raw['homeserver'] as String?;
   List<String> get extraUsers =>
       (raw['extra_users'] as List?)?.cast<String>() ?? [];
+
+  /// Everyone on the bridge: '' = the owner (you), then family members.
+  List<String> get users => ['', ...extraUsers.where((u) => u.isNotEmpty && u != owner)];
+
+  String userLabel(String user) => user.isEmpty ? 'You ($owner)' : user;
   String get notifStyle => raw['notif_style'] as String? ?? 'normal';
   bool get notifAlerts => raw['notif_alerts'] != false;
 

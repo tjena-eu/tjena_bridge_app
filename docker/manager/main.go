@@ -31,7 +31,7 @@ import (
 	"time"
 )
 
-var version = "0.4.0"
+var version = "0.5.0"
 
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {

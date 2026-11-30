@@ -483,8 +483,23 @@ async function repair(button, err) {
 
 const digits = (s) => String(s || '').replace(/[^0-9]/g, '');
 
+// Several tjena users: the owner (you) and family members. Provisioning calls
+// act for one of them (?as_user=, owner by default).
+function bridgeUsers() {
+  const st = S.state || {};
+  return ['', ...((st.extra_users || []).filter((u) => u && u !== st.owner))];
+}
+function asUser(path, user) {
+  return user ? path + (path.includes('?') ? '&' : '?') + 'as_user=' + encodeURIComponent(user) : path;
+}
+function userLabel(user) {
+  const st = S.state || {};
+  return user ? user : 'You (' + (st.owner || 'owner') + ')';
+}
+
 function renderWhatsApp() {
-  const wa = S.wa || (S.wa = { logins: [], calls: null, flow: null, error: null, fastImport: true });
+  const wa = S.wa || (S.wa = { logins: [], calls: null, flow: null, error: null, fastImport: true, forUser: '' });
+  if (!bridgeUsers().includes(wa.forUser)) wa.forUser = '';
   const view = S.view;
   const accounts = h('div');
   const flowEl = h('div');
@@ -510,8 +525,15 @@ function renderWhatsApp() {
 
 async function loadLogins(wa) {
   try {
-    const r = await relay('GET', '/relay/provision/v3/whoami');
-    if (r.ok) { wa.logins = r.json.logins || []; wa.error = null; } else wa.error = r.error;
+    const all = [];
+    let err = null;
+    for (const user of bridgeUsers()) {
+      const r = await relay('GET', asUser('/relay/provision/v3/whoami', user));
+      if (r.ok) all.push(...(r.json.logins || []).map((l) => ({ ...l, user })));
+      else err = err || r.error;
+    }
+    wa.logins = all;
+    wa.error = err;
   } catch (e) { wa.error = e.message; }
   wa.loaded = true;
   wa.redraw();
@@ -539,9 +561,15 @@ function callsInfo(wa, phone) {
 
 function accountsCard(wa) {
   const list = h('div');
+  const users = bridgeUsers();
   if (!wa.loaded) list.append(h('progress'));
   else if (!wa.logins.length) list.append(h('p', { class: 'muted' }, 'No WhatsApp account linked yet.'));
+  let lastUser = null;
   for (const l of wa.logins) {
+    if (users.length > 1 && l.user !== lastUser) {
+      lastUser = l.user;
+      list.append(h('h3', null, userLabel(l.user)));
+    }
     const profile = l.profile || {};
     const state = String((l.state && l.state.state_event) || '');
     const phone = profile.phone;
@@ -550,7 +578,7 @@ function accountsCard(wa) {
     const calls = callsInfo(wa, digits(l.id));
     list.append(h('div', { class: 'account' },
       h('div', { class: 'head' }, h('span', { class: 'dot ' + cls }), h('span', { class: 'name' }, name),
-        btn('Log out', () => logoutAccount(wa, l.id), 'danger')),
+        btn('Log out', () => logoutAccount(wa, l.id, l.user), 'danger')),
       h('div', { class: 'small muted' }, [phone && phone !== name ? phone : null, state.toLowerCase().replace(/_/g, ' ')].filter(Boolean).join(' · ')),
       callsRow(wa, digits(l.id), calls)));
   }
@@ -599,13 +627,13 @@ async function removeCalls(wa, phone, ask) {
   await loadCallsStatus(wa);
 }
 
-async function logoutAccount(wa, id) {
+async function logoutAccount(wa, id, user) {
   let deleteChats = true;
   try { const o = await api('GET', '/api/options'); if (o.delete_chats_on_logout === false) deleteChats = false; } catch (_) { /* default */ }
   if (!confirm('Log out of WhatsApp?\n\n' + (deleteChats
     ? 'The bridge stops relaying this WhatsApp account and removes its chats and space from tjena. WhatsApp itself keeps all messages.'
     : 'The bridge stops relaying this WhatsApp account. Its chats stay in tjena but stop updating.'))) return;
-  const r = await relay('POST', '/relay/provision/v3/logout/' + encodeURIComponent(id), {});
+  const r = await relay('POST', asUser('/relay/provision/v3/logout/' + encodeURIComponent(id), user), {});
   if (!r.ok) { wa.error = r.error; wa.redraw(); }
   if (callsInfo(wa, digits(id)).linked) await removeCalls(wa, digits(id), false).catch(() => {});
   await loadLogins(wa);
@@ -629,8 +657,15 @@ function flowCard(wa) {
   }
   const phone = h('input', { type: 'tel', placeholder: '+491701234567', autocomplete: 'tel' });
   const fast = h('input', { type: 'checkbox', checked: wa.fastImport, onchange: (e) => { wa.fastImport = e.target.checked; } });
+  const users = bridgeUsers();
+  const forSel = users.length > 1
+    ? field('Link for', h('select', { onchange: (e) => { wa.forUser = e.target.value; } },
+      ...users.map((u) => h('option', { value: u, selected: u === wa.forUser }, userLabel(u)))))
+    : null;
   return card(
     h('h2', null, wa.logins.length ? 'Add another WhatsApp account' : 'Link WhatsApp'),
+    forSel,
+    forSel ? h('p', { class: 'small muted' }, 'A family member\'s account only shows up in their tjena, and only they can call with it.') : null,
     h('p', null, 'With a pairing code: enter the WhatsApp number in international format.'),
     phone,
     h('div', { class: 'row' }, btn('Get pairing code', () => startPhone(wa, phone.value), 'primary'), btn('Show QR code instead', () => startQr(wa))),
@@ -667,23 +702,24 @@ async function startPhone(wa, raw) {
   const number = raw.replace(/[\s()-]/g, '');
   if (!/^\+\d{7,15}$/.test(number)) { wa.error = 'Enter your number in international format, e.g. +491701234567'; wa.redraw(); return; }
   wa.error = null;
-  wa.flow = { gen: (wa.gen = (wa.gen || 0) + 1) };
+  wa.flow = { gen: (wa.gen = (wa.gen || 0) + 1), user: wa.forUser };
   wa.redraw();
   if (!await prepareImport(wa)) { wa.flow = null; wa.redraw(); return; }
-  let r = await relay('POST', '/relay/provision/v3/login/start/phone', {});
+  const u = wa.flow.user;
+  let r = await relay('POST', asUser('/relay/provision/v3/login/start/phone', u), {});
   if (!r.ok) return flowFail(wa, r);
   wa.flow.loginId = r.json.login_id;
-  r = await relay('POST', `/relay/provision/v3/login/step/${wa.flow.loginId}/${r.json.step_id}/user_input`, { phone_number: number }, 60000);
+  r = await relay('POST', asUser(`/relay/provision/v3/login/step/${wa.flow.loginId}/${r.json.step_id}/user_input`, u), { phone_number: number }, 60000);
   if (!r.ok) return flowFail(wa, r);
   await handleStep(wa, r.json);
 }
 
 async function startQr(wa) {
   wa.error = null;
-  wa.flow = { gen: (wa.gen = (wa.gen || 0) + 1) };
+  wa.flow = { gen: (wa.gen = (wa.gen || 0) + 1), user: wa.forUser };
   wa.redraw();
   if (!await prepareImport(wa)) { wa.flow = null; wa.redraw(); return; }
-  const r = await relay('POST', '/relay/provision/v3/login/start/qr', {}, 60000);
+  const r = await relay('POST', asUser('/relay/provision/v3/login/start/qr', wa.flow.user), {}, 60000);
   if (!r.ok) return flowFail(wa, r);
   wa.flow.loginId = r.json.login_id;
   await handleStep(wa, r.json);
@@ -708,7 +744,7 @@ async function handleStep(wa, step) {
       try { wa.flow.qrImg = (await api('POST', '/api/qr', { data: d.data })).png; } catch (_) { /* keep old */ }
     }
     wa.redraw();
-    const r = await relay('POST', `/relay/provision/v3/login/step/${wa.flow.loginId}/${step.step_id}/display_and_wait`, {}, 9 * 60000);
+    const r = await relay('POST', asUser(`/relay/provision/v3/login/step/${wa.flow.loginId}/${step.step_id}/display_and_wait`, wa.flow.user), {}, 9 * 60000);
     if (!wa.flow || wa.flow.gen !== gen) return;
     if (!r.ok) return flowFail(wa, r);
     step = r.json;
@@ -724,9 +760,10 @@ function flowFail(wa, r) {
 
 async function cancelFlow(wa) {
   const id = wa.flow && wa.flow.loginId;
+  const user = wa.flow && wa.flow.user;
   wa.flow = null;
   wa.redraw();
-  if (id) await relay('POST', '/relay/provision/v3/login/cancel/' + id, {}).catch(() => {});
+  if (id) await relay('POST', asUser('/relay/provision/v3/login/cancel/' + id, user), {}).catch(() => {});
   await undoPause(wa);
 }
 
@@ -883,8 +920,10 @@ async function renderSettings() {
       h('label', { class: 'check' }, delOnLogout, h('span', null, 'When you log out a WhatsApp account, remove its chats from tjena',
         h('span', { class: 'small muted' }, ' (its space is always removed)'))),
       optErr, h('div', { class: 'row' }, saveOpts)),
-    card(h('h2', null, 'Other people who may use this bridge'),
-      h('p', { class: 'small muted' }, 'Full Matrix IDs, one per line. They can use the bridge bot but not change its setup. You (', st.owner, ') are always admin.'),
+    card(h('h2', null, 'Family members on this bridge'),
+      h('p', { class: 'small muted' }, 'Full Matrix IDs of your server, one per line. Each member links their own WhatsApp (or you do it for them on the WhatsApp tab), ',
+        'and chats and calls with it from their tjena. They can\'t see each other\'s accounts. You (', st.owner, ') are the admin and can see everything here.'),
+      h('p', { class: 'small muted' }, 'Removing someone logs their WhatsApp accounts and calls devices out of this bridge.'),
       extra, extraErr, h('div', { class: 'row' }, saveExtra)),
     card(h('h2', null, 'Bridge gateway'), gw, gwErr, h('div', { class: 'row' }, saveGw)),
     card(h('h2', null, 'Web UI password'),

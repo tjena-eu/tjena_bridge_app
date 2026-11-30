@@ -94,6 +94,8 @@ for i in $(seq 60); do curl -sf http://127.0.0.1:18008/health >/dev/null && brea
 curl -sf http://127.0.0.1:18008/health >/dev/null && pass "synapse up ($(docker exec pb-itest-synapse python -c 'import synapse;print(synapse.__version__)'))"
 docker exec pb-itest-synapse register_new_matrix_user -c /data/homeserver.yaml -u alice -p alicepass --no-admin http://localhost:8008 >/dev/null
 docker exec pb-itest-synapse register_new_matrix_user -c /data/homeserver.yaml -u mallory -p mallorypass --no-admin http://localhost:8008 >/dev/null
+# bob: a family member alice adds to her bridge
+docker exec pb-itest-synapse register_new_matrix_user -c /data/homeserver.yaml -u bob -p bobpass --no-admin http://localhost:8008 >/dev/null
 
 log "Gateway"
 "$WORK/bin/gateway" -config "$WORK/gw/config.yaml" serve > "$WORK/gw/gateway.log" 2>&1 &
@@ -124,7 +126,7 @@ python3 - "$WORK/phone" "$RELAY_PORT" <<'EOF'
 import json,sys,secrets
 d,port=sys.argv[1],int(sys.argv[2])
 json.dump({"data_dir":d,"relay_port":port,"prov_secret":secrets.token_urlsafe(32),
-           "pickle_key":secrets.token_urlsafe(32),"extra_users":[]},open(d+"/settings.json","w"))
+           "pickle_key":secrets.token_urlsafe(32),"extra_users":["@bob:pbtest.local"]},open(d+"/settings.json","w"))
 EOF
 "$WORK/bin/mautrix-whatsapp" -e -c "$WORK/phone/example.yaml" >/dev/null
 "$WORK/bin/relay" bridge-config "$WORK/phone/example.yaml" "$WORK/phone/bundle.json" "$WORK/phone/settings.json" "$WORK/phone/config.yaml"
@@ -132,6 +134,7 @@ PROV_SECRET="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["p
 cat > "$WORK/phone/relay.json" <<EOF
 {"listen":"127.0.0.1:$RELAY_PORT","upstream":"http://127.0.0.1:29331","as_token":"$BRIDGE_AS",
  "api_secret":"$API_SECRET","prov_secret":"$PROV_SECRET","owner":"@alice:pbtest.local",
+ "members":["@bob:pbtest.local"],
  "status_file":"$WORK/phone/relay-status.json","keys_file":"$WORK/phone/observed-keys.json"}
 EOF
 "$WORK/bin/relay" -config "$WORK/phone/relay.json" > "$WORK/phone/relay.log" 2>&1 &
@@ -184,6 +187,26 @@ PROC="$(echo "$START" | python3 -c 'import json,sys;print(json.load(sys.stdin).g
 [[ -n "$PROC" ]] && curl -s -X POST -H "Authorization: Bearer $API_SECRET" "http://127.0.0.1:$RELAY_PORT/relay/provision/v3/login/cancel/$PROC" >/dev/null
 CODE="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$RELAY_PORT/relay/provision/v3/login/flows)"
 [[ "$CODE" == "401" ]] && pass "relay API rejects calls without the app secret" || fail "relay API open ($CODE)"
+
+log "Family member on the bridge (bob)"
+BOB="$(login bob bobpass 'tjena')"
+MALLORY="$(login mallory mallorypass 'tjena')"
+for i in $(seq 20); do grep -q "members reported" "$WORK/phone/relay.log" && break; sleep 0.5; done
+grep -q "members reported to the gateway" "$WORK/phone/relay.log" && pass "relay reported the members to the gateway" || fail "members not reported"
+SHARED="$(curl -s -H "Authorization: Bearer $BOB" http://127.0.0.1:29331/provision/v1/shared)"
+echo "$SHARED" | python3 -c 'import json,sys;b=json.load(sys.stdin)["bridges"];assert len(b)==1 and b[0]["slot"]=="wa01" and b[0]["owner"]=="@alice:pbtest.local" and b[0]["connected"],b' \
+  && pass "bob sees alice's bridge as shared with him (online)" || fail "bob shared: $SHARED"
+SHARED_M="$(curl -s -H "Authorization: Bearer $MALLORY" http://127.0.0.1:29331/provision/v1/shared)"
+echo "$SHARED_M" | python3 -c 'import json,sys;assert json.load(sys.stdin)["bridges"]==[]' \
+  && pass "a stranger sees no shared bridge" || fail "mallory shared: $SHARED_M"
+START_B="$(curl -s -X POST -H "Authorization: Bearer $API_SECRET" "http://127.0.0.1:$RELAY_PORT/relay/provision/v3/login/start/phone?as_user=%40bob%3Apbtest.local")"
+echo "$START_B" | grep -q '"phone_number"' && pass "admin can start linking WhatsApp for bob (bridge permission user)" || fail "login for bob: $START_B"
+PROC="$(echo "$START_B" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("login_id",""))' 2>/dev/null || true)"
+[[ -n "$PROC" ]] && curl -s -X POST -H "Authorization: Bearer $API_SECRET" "http://127.0.0.1:$RELAY_PORT/relay/provision/v3/login/cancel/$PROC?as_user=%40bob%3Apbtest.local" >/dev/null
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $API_SECRET" "http://127.0.0.1:$RELAY_PORT/relay/provision/v3/login/start/phone?as_user=%40mallory%3Apbtest.local")"
+[[ "$CODE" == "403" ]] && pass "linking for someone not on the bridge is refused" || fail "login for mallory: $CODE"
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $BOB" http://127.0.0.1:29331/provision/v1/bridge)"
+[[ "$CODE" == "404" ]] && pass "bob is a member, not an owner" || fail "bob own bridge: $CODE"
 
 log "Move to a new phone (fresh DB, same slot) - old phone is cut off"
 SESSION2="$(login alice alicepass 'WhatsApp bridge (home 2)')"

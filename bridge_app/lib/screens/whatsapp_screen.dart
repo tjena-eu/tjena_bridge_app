@@ -29,6 +29,8 @@ class _WhatsAppScreenState extends State<WhatsAppScreen> {
   bool _waiting = false;
   bool _showAdd = false; // login form when an account is already linked
   bool _fastImport = true; // set double puppeting aside during the history import
+  String _forUser = ''; // who a new account is linked for ('' = you)
+  String _flowUser = ''; // who the running login is for
   bool _pausedHere = false; // this login flow paused it
   final _phone = TextEditingController();
 
@@ -132,21 +134,29 @@ class _WhatsAppScreenState extends State<WhatsAppScreen> {
     );
   }
 
+  /// Logins of everyone on the bridge; each gets '_user' ('' = you).
   Future<void> _load() async {
     if (!widget.state.bridgeConnected) return;
     setState(() => _loading = true);
-    final r = await Native.relay('GET', '/relay/provision/v3/whoami');
+    final all = <Map<String, dynamic>>[];
+    String? err;
+    for (final user in widget.state.users) {
+      final r = await Native.relay('GET', Native.asUser('/relay/provision/v3/whoami', user));
+      if (r.ok) {
+        all.addAll(((r.json['logins'] as List?) ?? []).cast<Map<String, dynamic>>().map((l) => {...l, '_user': user}));
+      } else {
+        err ??= r.errorMessage;
+      }
+    }
     if (!mounted) return;
     setState(() {
       _loading = false;
-      if (r.ok) {
-        _logins = ((r.json['logins'] as List?) ?? []).cast<Map<String, dynamic>>();
-        _error = null;
-      } else {
-        _error = r.errorMessage;
-      }
+      _logins = all;
+      _error = err;
     });
   }
+
+  String _p(String path) => Native.asUser(path, _flowUser);
 
   void _resetLogin() {
     _loginId = null;
@@ -204,15 +214,16 @@ class _WhatsAppScreenState extends State<WhatsAppScreen> {
       _error = null;
       _resetLogin();
       _waiting = true;
+      _flowUser = _forUser;
     });
     if (!await _prepareImport()) return setState(_resetLogin);
-    var r = await Native.relay('POST', '/relay/provision/v3/login/start/phone', body: {});
+    var r = await Native.relay('POST', _p('/relay/provision/v3/login/start/phone'), body: {});
     if (!r.ok) return _fail(r);
     _loginId = r.json['login_id'] as String?;
     _stepId = r.json['step_id'] as String?;
     r = await Native.relay(
       'POST',
-      '/relay/provision/v3/login/step/$_loginId/$_stepId/user_input',
+      _p('/relay/provision/v3/login/step/$_loginId/$_stepId/user_input'),
       body: {'phone_number': number},
       timeout: const Duration(seconds: 60),
     );
@@ -225,9 +236,10 @@ class _WhatsAppScreenState extends State<WhatsAppScreen> {
       _error = null;
       _resetLogin();
       _waiting = true;
+      _flowUser = _forUser;
     });
     if (!await _prepareImport()) return setState(_resetLogin);
-    final r = await Native.relay('POST', '/relay/provision/v3/login/start/qr', body: {}, timeout: const Duration(seconds: 60));
+    final r = await Native.relay('POST', _p('/relay/provision/v3/login/start/qr'), body: {}, timeout: const Duration(seconds: 60));
     if (!r.ok) return _fail(r);
     _loginId = r.json['login_id'] as String?;
     await _handleStep(r.json);
@@ -266,7 +278,7 @@ class _WhatsAppScreenState extends State<WhatsAppScreen> {
       // Long-poll until the user finishes in WhatsApp (or the QR refreshes).
       final r = await Native.relay(
         'POST',
-        '/relay/provision/v3/login/step/$_loginId/$_stepId/display_and_wait',
+        _p('/relay/provision/v3/login/step/$_loginId/$_stepId/display_and_wait'),
         body: {},
         timeout: const Duration(minutes: 9),
       );
@@ -287,11 +299,11 @@ class _WhatsAppScreenState extends State<WhatsAppScreen> {
   Future<void> _cancel() async {
     final id = _loginId;
     setState(_resetLogin);
-    if (id != null) await Native.relay('POST', '/relay/provision/v3/login/cancel/$id', body: {});
+    if (id != null) await Native.relay('POST', _p('/relay/provision/v3/login/cancel/$id'), body: {});
     await _undoPause();
   }
 
-  Future<void> _logout(String id) async {
+  Future<void> _logout(String id, String user) async {
     var deleteChats = true;
     try {
       deleteChats = (await Native.options())['delete_chats_on_logout'] as bool? ?? true;
@@ -308,7 +320,7 @@ class _WhatsAppScreenState extends State<WhatsAppScreen> {
         danger: true)) {
       return;
     }
-    final r = await Native.relay('POST', '/relay/provision/v3/logout/$id', body: {});
+    final r = await Native.relay('POST', Native.asUser('/relay/provision/v3/logout/$id', user), body: {});
     if (!r.ok && mounted) setState(() => _error = r.errorMessage);
     // Its calls device goes too (best effort).
     if (_callsInfo(_digits(id)).linked) {
@@ -344,15 +356,21 @@ class _WhatsAppScreenState extends State<WhatsAppScreen> {
               child: Text('${_logins.length} accounts linked. Each has its own chats in tjena.',
                   style: t.textTheme.bodySmall),
             ),
-          for (final l in _logins)
+          for (final (i, l) in _logins.indexed) ...[
+            if (widget.state.users.length > 1 && (i == 0 || _logins[i - 1]['_user'] != l['_user']))
+              Padding(
+                padding: const EdgeInsets.only(top: 12, bottom: 4),
+                child: Text(widget.state.userLabel(l['_user'] as String), style: t.textTheme.titleSmall),
+              ),
             _LoginCard(
               login: l,
-              onLogout: () => _logout(l['id'] as String),
+              onLogout: () => _logout(l['id'] as String, l['_user'] as String),
               calls: _callsInfo(_digits(l['id'] as String)),
               onSetupCalls: () => _setupCalls(_digits(l['id'] as String)),
               onCancelCalls: _cancelCalls,
               onRemoveCalls: () => _removeCalls(_digits(l['id'] as String)),
             ),
+          ],
           if (_callsError != null)
             Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: ErrorText(_callsError!)),
           if (_code != null) ...[
@@ -423,6 +441,21 @@ class _WhatsAppScreenState extends State<WhatsAppScreen> {
                 ]),
                 const Text('Link a second WhatsApp number (e.g. a work phone). Its chats appear separately in tjena.'),
                 const SizedBox(height: 12),
+              ],
+              if (widget.state.users.length > 1) ...[
+                DropdownButtonFormField<String>(
+                  initialValue: widget.state.users.contains(_forUser) ? _forUser : '',
+                  decoration: const InputDecoration(labelText: 'Link for'),
+                  items: [
+                    for (final u in widget.state.users)
+                      DropdownMenuItem(value: u, child: Text(widget.state.userLabel(u), overflow: TextOverflow.ellipsis)),
+                  ],
+                  onChanged: (v) => setState(() => _forUser = v ?? ''),
+                ),
+                const Padding(
+                  padding: EdgeInsets.only(top: 4, bottom: 12),
+                  child: Text('A family member\'s account only shows up in their tjena, and only they can call with it.'),
+                ),
               ],
               const WarningCard(
                 icon: Icons.info_outline,

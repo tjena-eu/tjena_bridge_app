@@ -213,6 +213,7 @@ func (rt *Runtime) writeRunConfigs() error {
 		"listen": fmt.Sprintf("127.0.0.1:%d", port), "upstream": gatewayOf(s),
 		"as_token": str(bundle, "as_token"), "api_secret": str(settings, "api_secret"),
 		"prov_secret": str(settings, "prov_secret"), "owner": str(bundle, "owner"),
+		"members":     extra, // family members: linking for them, calls from their tjena apps
 		"status_file": rt.relayStatusFile(), "keys_file": rt.observedKeys(),
 	}); err != nil {
 		return err
@@ -319,6 +320,8 @@ func (rt *Runtime) wacallConfig() ([]byte, error) {
 			"data_dir": rt.dataDir, "listen": fmt.Sprintf("127.0.0.1:%d", port),
 			"api_secret": str(st, "api_secret"), "gateway": gatewayOf(s),
 			"token": str(get(s, "bundle"), "as_token"), "log_level": "info",
+			// Which tjena user each WhatsApp account belongs to (read-only).
+			"owner": str(get(s, "bundle"), "owner"), "bridge_db": rt.bridgeDB(),
 		}
 		return nil
 	})

@@ -47,6 +47,7 @@ type ICEServer struct {
 type session struct {
 	id    string // chosen by the app
 	app   string // gateway connection of the app that owns it
+	user  string // its tjena user
 	peer  string
 	pc    *webrtc.PeerConnection
 	track *webrtc.TrackLocalStaticSample
@@ -55,22 +56,23 @@ type session struct {
 	vtrack *webrtc.TrackLocalStaticSample
 	v      videoState
 	codec  codecKind
-	src   *liveSource
-	call  *meowcaller.Call
+	src    *liveSource
+	call   *meowcaller.Call
 
-	mu      sync.Mutex
-	ended   bool
+	mu    sync.Mutex
+	ended bool
 	// sendVideo passes the app's camera frames to WhatsApp (set once the
 	// WhatsApp call exists).
 	sendVideo func(au []byte, d time.Duration) error
-	state   string
-	started time.Time
+	state     string
+	started   time.Time
 }
 
 type ringing struct {
 	call  *meowcaller.Call
 	since time.Time
 	info  RingInfo
+	user  string // tjena user of the called account: only their apps ring
 }
 
 type RingInfo struct {
@@ -83,9 +85,10 @@ type RingInfo struct {
 }
 
 type Manager struct {
-	log  zerolog.Logger
-	wa   *WA
-	send func(m Msg) // to the apps, through the gateway
+	log    zerolog.Logger
+	wa     *WA
+	send   func(m Msg) // to the apps, through the gateway
+	owners *Owners     // nil: everyone may use every account (tests)
 
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -94,6 +97,17 @@ type Manager struct {
 
 func newManager(log zerolog.Logger) *Manager {
 	return &Manager{log: log, sessions: map[string]*session{}, ringing: map[string]*ringing{}}
+}
+
+func (m *Manager) mayUse(user, acct string) bool {
+	return m.owners == nil || m.owners.MayUse(user, acct)
+}
+
+func (m *Manager) userOf(acct string) string {
+	if m.owners == nil {
+		return ""
+	}
+	return m.owners.UserOf(acct)
 }
 
 func (m *Manager) counts() (active, ring int) {
@@ -171,7 +185,7 @@ func (m *Manager) answerOffer(ctx context.Context, id, app, offer string, server
 	if err != nil {
 		return fail(err)
 	}
-	s := &session{id: id, app: app, pc: pc, track: track, codec: codec, src: newLiveSource(), state: "connecting", started: time.Now()}
+	s := &session{id: id, app: app, pc: pc, track: track, codec: codec, src: newLiveSource(), started: time.Now()}
 
 	if err = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer}); err != nil {
 		return fail(fmt.Errorf("offer: %w", err))
@@ -244,13 +258,13 @@ func (m *Manager) answerOffer(ctx context.Context, id, app, offer string, server
 	if err != nil {
 		return fail(err)
 	}
-	gathered := webrtc.GatheringCompletePromise(pc)
+	gathered := gatherEnough(pc, len(cfg.ICEServers) > 0)
 	if err = pc.SetLocalDescription(answer); err != nil {
 		return fail(err)
 	}
 	select {
 	case <-gathered:
-	case <-time.After(8 * time.Second): // send what we have
+	case <-time.After(gatherMax): // send what we have
 	case <-ctx.Done():
 		return fail(ctx.Err())
 	}
@@ -310,9 +324,14 @@ func reasonOr(r, d string) string {
 	return r
 }
 
+// The order calls go through. A state never goes back: "accepted" or our
+// own "connecting" after answering can come after WhatsApp already reported
+// "active" (first audio), and the app then showed "Connecting…" all call long.
+var stateRank = map[string]int{"calling": 1, "ringing": 2, "accepted": 3, "connecting": 3, "active": 4}
+
 func (m *Manager) setState(s *session, st, reason string) {
 	s.mu.Lock()
-	if s.ended || s.state == st {
+	if s.ended || s.state == st || stateRank[st] <= stateRank[s.state] {
 		s.mu.Unlock()
 		return
 	}
@@ -412,6 +431,7 @@ func (m *Manager) Dial(ctx context.Context, req Msg) {
 		return
 	}
 	s.peer = target
+	s.user = req.User
 	m.store(s)
 	m.send(Msg{Type: "sdp", To: req.From, ID: req.ID, SDP: answer, Video: s.vtrack != nil})
 
@@ -430,9 +450,18 @@ func (m *Manager) Dial(ctx context.Context, req Msg) {
 func (m *Manager) Answer(ctx context.Context, req Msg) {
 	m.mu.Lock()
 	r := m.ringing[req.WACallID]
-	if r == nil && req.WACallID == "" && len(m.ringing) == 1 {
-		for _, only := range m.ringing {
-			r = only
+	if r != nil && !m.mayUse(req.User, r.info.Account) {
+		r = nil // not this user's call: as if it had stopped ringing
+	}
+	if r == nil && req.WACallID == "" {
+		var mine []*ringing
+		for _, x := range m.ringing {
+			if m.mayUse(req.User, x.info.Account) {
+				mine = append(mine, x)
+			}
+		}
+		if len(mine) == 1 {
+			r = mine[0]
 		}
 	}
 	if r != nil {
@@ -448,7 +477,7 @@ func (m *Manager) Answer(ctx context.Context, req Msg) {
 		m.fail(req.From, req.ID, err.Error())
 		return
 	}
-	m.send(Msg{Type: "incoming_gone", WACallID: r.info.WACallID, Reason: "answered"})
+	m.send(Msg{Type: "incoming_gone", ToUser: r.user, WACallID: r.info.WACallID, Reason: "answered"})
 	s, answer, err := m.answerOffer(ctx, req.ID, req.From, req.SDP, req.ICEServers)
 	if err != nil {
 		m.release(req.ID)
@@ -457,6 +486,7 @@ func (m *Manager) Answer(ctx context.Context, req Msg) {
 		return
 	}
 	s.peer = r.info.Peer
+	s.user = req.User
 	m.store(s)
 	m.send(Msg{Type: "sdp", To: req.From, ID: req.ID, SDP: answer, Video: s.vtrack != nil})
 	m.attach(s, r.call)
@@ -479,11 +509,16 @@ func (m *Manager) Answer(ctx context.Context, req Msg) {
 func (m *Manager) Reject(req Msg) {
 	m.mu.Lock()
 	r := m.ringing[req.WACallID]
-	delete(m.ringing, req.WACallID)
+	if r != nil && !m.mayUse(req.User, r.info.Account) {
+		r = nil
+	}
+	if r != nil {
+		delete(m.ringing, req.WACallID)
+	}
 	m.mu.Unlock()
 	if r != nil {
 		_ = r.call.Reject()
-		m.send(Msg{Type: "incoming_gone", WACallID: req.WACallID, Reason: "rejected"})
+		m.send(Msg{Type: "incoming_gone", ToUser: r.user, WACallID: req.WACallID, Reason: "rejected"})
 	}
 }
 
@@ -502,11 +537,12 @@ func containsFold(s, sub string) bool {
 	return strings.Contains(strings.ToUpper(s), strings.ToUpper(sub))
 }
 
+// Hangup: only the user whose call it is (any of their apps).
 func (m *Manager) Hangup(req Msg) {
 	m.mu.Lock()
 	s := m.sessions[req.ID]
 	m.mu.Unlock()
-	if s != nil {
+	if s != nil && s.user == req.User {
 		m.end(s, "hangup")
 	}
 }
@@ -544,8 +580,9 @@ func (m *Manager) Incoming(acct string, c *meowcaller.Call) {
 		_ = c.Reject()
 		return
 	}
+	user := m.userOf(acct)
 	m.mu.Lock()
-	m.ringing[info.WACallID] = &ringing{call: c, since: time.Now(), info: info}
+	m.ringing[info.WACallID] = &ringing{call: c, since: time.Now(), info: info, user: user}
 	m.mu.Unlock()
 	c.OnEnd(func(reason string) {
 		m.mu.Lock()
@@ -553,11 +590,11 @@ func (m *Manager) Incoming(acct string, c *meowcaller.Call) {
 		delete(m.ringing, info.WACallID)
 		m.mu.Unlock()
 		if still {
-			m.send(Msg{Type: "incoming_gone", WACallID: info.WACallID, Reason: reasonOr(reason, "ended")})
+			m.send(Msg{Type: "incoming_gone", ToUser: user, WACallID: info.WACallID, Reason: reasonOr(reason, "ended")})
 		}
 	})
 	m.log.Info().Str("wa_call", info.WACallID).Bool("video", info.Video).Msg("incoming WhatsApp call")
-	m.send(Msg{Type: "incoming", Call: &info})
+	m.send(Msg{Type: "incoming", ToUser: user, Call: &info})
 	go func() {
 		time.Sleep(ringTimeout)
 		m.mu.Lock()
@@ -567,17 +604,20 @@ func (m *Manager) Incoming(acct string, c *meowcaller.Call) {
 		}
 		m.mu.Unlock()
 		if still {
-			m.send(Msg{Type: "incoming_gone", WACallID: info.WACallID, Reason: "timeout"})
+			m.send(Msg{Type: "incoming_gone", ToUser: user, WACallID: info.WACallID, Reason: "timeout"})
 		}
 	}()
 }
 
-func (m *Manager) Ringing() []RingInfo {
+// Ringing: the calls ringing for this user right now.
+func (m *Manager) Ringing(user string) []RingInfo {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]RingInfo, 0, len(m.ringing))
 	for _, r := range m.ringing {
-		out = append(out, r.info)
+		if m.owners == nil || r.user == user || (m.owners.IsAdmin(user) && r.user == "") {
+			out = append(out, r.info)
+		}
 	}
 	return out
 }
