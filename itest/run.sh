@@ -188,6 +188,41 @@ PROC="$(echo "$START" | python3 -c 'import json,sys;print(json.load(sys.stdin).g
 CODE="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$RELAY_PORT/relay/provision/v3/login/flows)"
 [[ "$CODE" == "401" ]] && pass "relay API rejects calls without the app secret" || fail "relay API open ($CODE)"
 
+log "Quiet new chats: a chat without messages stays hidden (relay quiet.go)"
+# What bridgev2 does for a WhatsApp system event in a chat it hasn't bridged
+# yet, sent through the relay like the bridge does: create the portal, a ghost
+# joins, the bot invites alice, her double puppet joins.
+RL="http://127.0.0.1:$RELAY_PORT/_matrix/client/v3"
+ALICE_DP="$(login alice alicepass 'double puppet test')"
+GHOST_LP="wa01_4900000001"; GHOST="@$GHOST_LP:pbtest.local"
+asreq() { local m="$1" p="$2" u="$3" b="$4"; curl -s -X "$m" -H "Authorization: Bearer $BRIDGE_AS" -H 'Content-Type: application/json' "$RL$p${u:+?user_id=$u}" -d "$b"; }
+enc() { python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$1"; }
+asreq POST /register "" "{\"type\":\"m.login.application_service\",\"username\":\"$GHOST_LP\"}" >/dev/null
+QROOM="$(asreq POST /createRoom "$(enc "$BOT")" '{"preset":"private_chat","initial_state":[{"type":"m.bridge","state_key":"itest","content":{"protocol":{"id":"whatsapp"}}}]}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["room_id"])')"
+QR="$(enc "$QROOM")"
+asreq PUT "/rooms/$QR/state/m.room.member/$(enc "$GHOST")" "$(enc "$BOT")" '{"membership":"invite"}' >/dev/null
+asreq POST "/rooms/$QR/join" "$(enc "$GHOST")" '{}' >/dev/null
+INV="$(asreq PUT "/rooms/$QR/state/m.room.member/$(enc @alice:pbtest.local)" "$(enc "$BOT")" '{"membership":"invite","fi.mau.will_auto_accept":true}')"
+curl -s -X POST -H "Authorization: Bearer $ALICE_DP" "$RL/rooms/$QR/join" -d '{}' >/dev/null
+asreq PUT "/rooms/$QR/state/m.room.name/" "$(enc "$BOT")" '{"name":"Group change only"}' >/dev/null
+alice_in() { curl -s -H "Authorization: Bearer $ALICE_BRIDGE_SESSION" http://127.0.0.1:18008/_matrix/client/v3/joined_rooms | python3 -c 'import json,sys;sys.exit(0 if sys.argv[1] in json.load(sys.stdin)["joined_rooms"] else 1)' "$QROOM"; }
+alice_invited() { curl -s -H "Authorization: Bearer $ALICE_BRIDGE_SESSION" "http://127.0.0.1:18008/_matrix/client/v3/sync?timeout=0" | python3 -c 'import json,sys;sys.exit(0 if sys.argv[1] in json.load(sys.stdin).get("rooms",{}).get("invite",{}) else 1)' "$QROOM"; }
+if echo "$INV" | grep -q 'tjena-held' && ! alice_in && ! alice_invited; then
+  pass "chat with only a group change is not shown to alice (invite held)"
+else
+  fail "alice was put into a chat without messages: $INV"
+fi
+asreq PUT "/rooms/$QR/send/m.room.message/itest1" "$(enc "$GHOST")" '{"msgtype":"m.text","body":"first real message"}' >/dev/null
+sleep 1
+if alice_in; then
+  pass "first message shows the chat: held invite and join replayed"
+  curl -s -H "Authorization: Bearer $ALICE_BRIDGE_SESSION" "http://127.0.0.1:18008/_matrix/client/v3/rooms/$QR/messages?dir=b&limit=20" \
+    | python3 -c 'import json,sys;b=[e.get("content",{}).get("body") for e in json.load(sys.stdin)["chunk"]];assert "first real message" in b,b' \
+    && pass "alice can read the message that revealed the chat" || fail "message not visible to alice"
+else
+  fail "chat not revealed after the first message"
+fi
+
 log "Family member on the bridge (bob)"
 BOB="$(login bob bobpass 'tjena')"
 MALLORY="$(login mallory mallorypass 'tjena')"

@@ -87,7 +87,8 @@ type Relay struct {
 	waitMu  sync.Mutex
 	waiters map[int64]chan reply
 
-	pace *pacer
+	pace  *pacer
+	quiet *quietRooms
 }
 
 type Status struct {
@@ -406,7 +407,7 @@ func (r *Relay) routes() http.Handler {
 	mux.HandleFunc("GET /_matrix/client/unstable/fi.mau.as_sync", r.handleBridge)
 	// Everything else the bridge sends (client API, media) goes to the gateway,
 	// which swaps the bridge token for the real one.
-	mux.Handle("/_matrix/", r.observeKeyUploads(r.pace.wrap(r.httpProxy())))
+	mux.Handle("/_matrix/", r.observeKeyUploads(r.quiet.wrap(r.pace.wrap(r.httpProxy()))))
 	api := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, req *http.Request) {
 			if r.cfg.APISecret == "" || bearer(req) != r.cfg.APISecret {
@@ -602,6 +603,7 @@ func main() {
 		os.Exit(1)
 	}
 	r := &Relay{cfg: cfg, log: log, waiters: map[int64]chan reply{}, pace: newPacer()}
+	r.quiet = newQuietRooms(quietPath(cfg), cfg.ASToken, r.isUser)
 	r.writeStatusFile()
 	// Keep the app's view of send pacing current.
 	go func() {

@@ -123,6 +123,23 @@ track", "peer video state").
       from tjena (not into the archive either). With *Remove its chats* off
       in Chats & history, they stay.
 
+### Chats only appear with a real message (relay quiet.go, bridge app after 0.5.0+23)
+
+- [ ] Someone adds a person to a WhatsApp group that isn't in tjena yet (or
+      changes its name or picture): no new chat and no invite in tjena.
+- [ ] The next text, photo or call in that group: the chat appears with that
+      message and a notification; the group change is visible above it.
+- [ ] A contact who changed their number: no empty chat appears for the
+      notice alone. Note what happens (the notice may arrive as a message).
+- [ ] New chat → "WhatsApp chat" → start a chat with a contact you never
+      wrote with: it opens at once (doesn't wait 30 s and fail).
+- [ ] A message you write on the WhatsApp phone in a new chat shows the chat.
+- [ ] Linking an account with history import: imported chats with messages
+      appear as before.
+- [ ] Restart the bridge app between the group change and the first message:
+      the chat still appears with the message.
+- [ ] Log out an account with a hidden chat: no errors, nothing appears.
+
 ### History import
 
 - [x] Link an account, open Status → History import. Phase 1 fills while the
@@ -265,7 +282,7 @@ Needs the new gateway deployed. Two tjena accounts: you (owner) and a member.
 | Gateway: slots, claim/reclaim/revoke, token swap, rate limit, audit log, state persistence | `go test -race ./...` (tjena_proxy repo) |
 | Bridge config generation, no wildcard/domain permissions | `cd relay && go test ./...` |
 | Bridge options (backfill, status updates) → bridge config; security-info (pickled account, owner trust, WhatsApp signature check); key-upload recorder | `cd relay && go test ./...` |
-| Full stack against a throwaway Synapse 1.153: unmodified bridge → relay → gateway, slot activation, MSC4190 + self-sign, encrypted round trip, **only `m.room.encrypted` in Synapse DB**, pairing-code login API, isolation, family member (members reported, shared list, linking for a member), moving to a new phone (fresh DB), revoke | `itest/run.sh` (29 checks, incl. "Security screen keys match Synapse") |
+| Full stack against a throwaway Synapse 1.153: unmodified bridge → relay → gateway, slot activation, MSC4190 + self-sign, encrypted round trip, **only `m.room.encrypted` in Synapse DB**, pairing-code login API, isolation, family member (members reported, shared list, linking for a member), moving to a new phone (fresh DB), revoke | `itest/run.sh` (32 checks, incl. "Security screen keys match Synapse") |
 | Move key exchange: phone (Kotlin) and Docker (Go) give the same key, number and proofs for fixed keys | `cd bridge_app/android && ./gradlew :app:testDebugUnitTest` · `TestKexVectors` in docker/manager |
 | Docker manager: backup/move formats, move end to end through a fake gateway (with code, comparing numbers, numbers differ on either side, wrong code), web UI auth, CSRF guard, home-network check and first-password host check, log redaction | `cd docker/manager && go test -race ./...` (also runs in the image build) |
 | Only users of the homeserver: gateway refuses other servers' tokens, drops their events from transactions; relay and bridge config leave out other servers' members; Docker web UI refuses them | `local_test.go` (tjena_proxy), `TestOnlyLocalExtraUsers`, `TestMembersOnlyFromTheOwnersServer` (relay), `members_test.go` (docker/manager) |
@@ -273,6 +290,8 @@ Needs the new gateway deployed. Two tjena accounts: you (owner) and a member.
 | Family members: relay acts only for owner or members (`as_user`), reports members with retry | `cd relay && go test ./...` |
 | Family members: wacall reads account owners from the bridge DB, members only use and see their own accounts, can't answer/reject/hang up others' calls, replies name the app's user | `cd wacall && go test ./...` (`owners_test.go`) |
 | Family members end to end: relay reports members to the real gateway, member sees the shared bridge, linking for a member works, for a stranger is refused | `itest/run.sh` |
+| Quiet new chats: user kept out of a new portal until the first message (not the bot's), replay order, start-chat reply reveals, spaces and rooms with invites untouched, kick before reveal, state survives restart | `cd relay && go test ./...` (`quiet_test.go`) |
+| Quiet new chats against real Synapse: a chat with only a group change isn't shown, the first message replays invite and join and is readable | `itest/run.sh` |
 | tjena: list-logins parser, shared bridge config · bridge app: QR link parser | `flutter test test/personal_bridge_test.dart` (tjena_chat repo) · `cd bridge_app && flutter test` |
 
 ## Todos and known gaps

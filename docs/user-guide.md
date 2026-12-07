@@ -74,6 +74,11 @@ Bridge app → Settings → **Chats & history**:
 
 Saving restarts the bridge.
 
+A WhatsApp chat shows up in tjena only once a message (text, media, call)
+arrives in it. System events alone, like "Anna added Ben" in a group or a
+new group picture, don't create a chat; they are visible above the first
+message when it comes. Chats you start from tjena appear at once.
+
 ## More than one WhatsApp account
 
 WhatsApp tab → **Add another WhatsApp account**, then link it like the first
