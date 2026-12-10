@@ -116,6 +116,7 @@ func openWA(ctx context.Context, dbPath string, log zerolog.Logger, onCall func(
 		return nil, fmt.Errorf("open store: %w", err)
 	}
 	w := &WA{log: log, container: c, onCall: onCall, onChange: onChange, accounts: map[string]*account{}}
+	refreshWAVersion(ctx, log)
 	devs, err := c.GetAllDevices(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load devices: %w", err)
@@ -138,9 +139,24 @@ func (w *WA) newClient(dev *store.Device, phone func() string) (*whatsmeow.Clien
 	cli := whatsmeow.NewClient(dev, waLog.Zerolog(w.log.With().Str("component", "wa").Logger().Level(zerolog.WarnLevel)))
 	cli.ManualHistorySyncDownload = true // never download message history
 	cli.EnableAutoReconnect = true
-	mc := meowcaller.NewClient(cli, meowcaller.WithLogger(w.log.With().Str("component", "call").Logger().Level(zerolog.InfoLevel)))
+	mc := meowcaller.NewClient(cli, meowcaller.WithLogger(callLogger(w.log)))
 	mc.OnIncomingCall(func(c *meowcaller.Call) { w.onCall(phone(), c) })
 	return cli, mc
+}
+
+// callLogger: meowcaller logs at info, plus its two debug lines about the
+// peer's video rotation (the raw frame flags and the video-state stanza), so
+// a wrongly turned picture can be traced from the bridge log.
+func callLogger(base zerolog.Logger) zerolog.Logger {
+	return base.With().Str("component", "call").Logger().Level(zerolog.DebugLevel).Hook(rotationDebugOnly{})
+}
+
+type rotationDebugOnly struct{}
+
+func (rotationDebugOnly) Run(e *zerolog.Event, l zerolog.Level, msg string) {
+	if l == zerolog.DebugLevel && msg != "updated peer video orientation from RTP" && msg != "inbound video state" {
+		e.Discard()
+	}
 }
 
 func (w *WA) newAccount(dev *store.Device) *account {
@@ -172,6 +188,8 @@ func (w *WA) accountEvent(a *account, evt any) {
 	case *events.LoggedOut:
 		w.log.Warn().Str("account", redactPhone(a.phone)).Str("reason", e.Reason.String()).Msg("calls device was logged out")
 		go w.forget(context.Background(), a, "Logged out from WhatsApp ("+e.Reason.String()+")")
+	case *events.ClientOutdated:
+		go w.clientOutdated(a)
 	case *events.StreamReplaced:
 		w.mu.Lock()
 		a.lastError = "another program connected with this calls device"

@@ -66,6 +66,10 @@ what the screen said last.
 
 ### Other WhatsApp call checks
 
+- [ ] Calls version (bridge app 0.5.1+24 / next Docker image): after start,
+      the log shows "using the current WhatsApp Web version" and the calls
+      device is online (2026-12-10: built-in version was refused with
+      "Client outdated (405)", calls stuck at "connecting").
 - [ ] Mobile data on the tjena phone (not home Wi-Fi): calls still connect
       (through the TURN server).
 - [ ] Unlink "Calls" in the bridge app → "tjena calls" disappears from
@@ -88,8 +92,11 @@ track", "peer video state").
 - [ ] Call button → "Video call": once accepted, both see each other, picture
       upright on both sides (it was upside down in tjena). Try with an
       Android and, if possible, an iPhone on the WhatsApp side, and turn the
-      WhatsApp phone sideways once. If wrong, note which way and the bridge
-      log line "peer video state … orientation".
+      WhatsApp phone sideways once. If wrong, note which way (upside down,
+      or mirrored too?), which camera the contact used, and the bridge log
+      lines "updated peer video orientation from RTP … media_frame_info" and
+      "inbound video state … orientation". Seen again on 2026-12-09: a call
+      from WhatsApp to tjena showed the picture upside down.
 - [ ] Camera off and back on, on both sides.
 - [ ] Voice call → "Camera off" button asks the contact to switch to video;
       accept on WhatsApp. Decline once too: tjena's camera turns off again.
@@ -216,10 +223,8 @@ Needs the new gateway deployed for the move checks.
       password. Sign in with a test tjena
       account, link WhatsApp with a pairing code and once with the QR code.
       Messages both ways; the Status tab shows "Connected to tjena".
-- [ ] Phone → Docker without a code: phone Settings → Move to a new phone;
-      web UI "You already have a bridge" → Move from my old device →
-      Connect without a code. Same number on both; confirm on both. Same
-      chats, no new WhatsApp code, the phone is back on its setup screen.
+- [ ] After the move to Docker: both WhatsApp accounts are connected, and
+      calls work on each without linking again (the calls keys move along).
 - [ ] Phone → Docker with the pasted code (Copy code on the phone).
 - [ ] Docker → phone: Backup & move → Move to another device, scan the QR
       code with the phone during its setup.

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,5 +61,17 @@ func TestGatherEnoughWithoutServers(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("took %v", d)
+	}
+}
+
+func TestCallLoggerKeepsOnlyRotationDebug(t *testing.T) {
+	var buf bytes.Buffer
+	log := callLogger(zerolog.New(&buf).Level(zerolog.InfoLevel))
+	log.Debug().Int("orientation", 3).Uint8("media_frame_info", 0x2f).Msg("updated peer video orientation from RTP")
+	log.Debug().Msg("peer requested a video keyframe")
+	log.Info().Msg("call started")
+	out := buf.String()
+	if !strings.Contains(out, "media_frame_info") || strings.Contains(out, "keyframe") || !strings.Contains(out, "call started") {
+		t.Fatalf("log: %s", out)
 	}
 }
